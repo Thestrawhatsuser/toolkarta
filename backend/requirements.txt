@@ -1,0 +1,17 @@
+fastapi
+uvicorn[standard]
+pandas
+pyarrow
+soundfile
+numpy
+python-dotenv
+httpx
+PyJWT
+cryptography
+python-multipart
+torch
+torchaudio
+transformers
+librosa
+onnxruntime
+huggingface_hub
