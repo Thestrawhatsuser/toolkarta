@@ -1,16 +1,26 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useAuth } from "@clerk/nextjs";
 import Header from "@/components/Header";
 import AudioPlayer from "@/components/AudioPlayer";
 import ClassifyActionGrid, { CLASSIFY_KEY_MAP } from "@/components/ClassifyActionGrid";
 import MetadataPills from "@/components/MetadataPills";
-import { GENDERS, type Gender, getInitialGender } from "./gender";
+import { GENDERS, GENDER_KEY_MAP, type Gender, getInitialGender } from "./gender";
 import { getNavigationState } from "./navigation";
 import { getVisibleProgress } from "./progress";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+const VALID_TURN_LABELS = ["Complete", "Incomplete", "Ambiguous", "Invalid"] as const;
+type TurnLabel = (typeof VALID_TURN_LABELS)[number];
+
+function initialTurnLabel(previous: string | null | undefined): TurnLabel | null {
+  if (!previous) return null;
+  return (VALID_TURN_LABELS as readonly string[]).includes(previous)
+    ? (previous as TurnLabel)
+    : null;
+}
 
 interface RowData {
   done: boolean;
@@ -27,10 +37,17 @@ export default function AnnotatePage() {
   const { getToken } = useAuth();
   const [row, setRow]           = useState<RowData | null>(null);
   const [loading, setLoading]   = useState(true);
+  /** After first row loads, further navigations use this instead of full-page loading */
+  const [rowFetching, setRowFetching] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError]       = useState<string | null>(null);
+  /** Shown inside the options card (never replaces the whole page) */
+  const [annotateNotice, setAnnotateNotice] = useState<string | null>(null);
   const [toast, setToast]       = useState<string | null>(null);
   const [gender, setGender]     = useState<Gender | null>(null);
+  /** Local turn status; saved with gender only when user clicks Next */
+  const [selectedLabel, setSelectedLabel] = useState<TurnLabel | null>(null);
+  const hasLoadedOnceRef = useRef(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -38,8 +55,11 @@ export default function AnnotatePage() {
   };
 
   const loadRow = useCallback(async (index?: number) => {
-    setLoading(true);
+    const firstPaint = !hasLoadedOnceRef.current;
+    if (firstPaint) setLoading(true);
+    else setRowFetching(true);
     setError(null);
+    setAnnotateNotice(null);
     try {
       const token = await getToken();
       if (!token) throw new Error("Not authenticated");
@@ -54,61 +74,90 @@ export default function AnnotatePage() {
       const data: RowData = await res.json();
       setRow(data);
       setGender(getInitialGender(data.previous_gender));
+      setSelectedLabel(initialTurnLabel(data.previous_annotation));
+      hasLoadedOnceRef.current = true;
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to load");
     } finally {
-      setLoading(false);
+      if (firstPaint) setLoading(false);
+      else setRowFetching(false);
     }
   }, [getToken]);
 
   useEffect(() => { void loadRow(); }, [loadRow]);
 
-  const handleAnnotate = useCallback(
-    async (label: string) => {
-      if (!row || row.index === null || submitting) return;
-      if (!gender) {
-        setError("Select a gender before saving.");
-        return;
-      }
-      setSubmitting(true);
-      try {
-        const token = await getToken();
-        if (!token) throw new Error("Not authenticated");
-        const res = await fetch(`${API}/annotate`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ index: row.index, label, gender }),
-        });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(typeof err.detail === "string" ? err.detail : "Save failed.");
-        }
-        showToast(`Saved as "${label}"`);
-        void loadRow();
-      } catch (e: unknown) {
-        setError(e instanceof Error ? e.message : "Failed to save");
-      } finally {
-        setSubmitting(false);
-      }
-    },
-    [row, submitting, gender, getToken, loadRow]
-  );
+  /** POST annotation + gender, then go to next row by index */
+  const commitAndGoNext = useCallback(async () => {
+    if (!row || row.index === null || submitting) return;
+    const nav = getNavigationState(row.index, row.total);
+    if (!selectedLabel || !gender || nav.nextIndex === null) return;
 
-  /* Keyboard shortcuts */
+    setAnnotateNotice(null);
+    setSubmitting(true);
+    try {
+      const token = await getToken();
+      if (!token) throw new Error("Not authenticated");
+      const res = await fetch(`${API}/annotate`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ index: row.index, label: selectedLabel, gender }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(typeof err.detail === "string" ? err.detail : "Save failed.");
+      }
+      showToast(`Saved as "${selectedLabel}"`);
+      await loadRow(nav.nextIndex);
+    } catch (e: unknown) {
+      setAnnotateNotice(e instanceof Error ? e.message : "Failed to save");
+    } finally {
+      setSubmitting(false);
+    }
+  }, [row, submitting, selectedLabel, gender, getToken, loadRow]);
+
+  /* Keyboard shortcuts: Q/E/A/D classify, M/F/C gender, Enter next row */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (submitting || loading || !row || row.done) return;
+      if (submitting || loading || rowFetching || !row || row.done) return;
       const t = e.target as HTMLElement;
       if (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable) return;
+
+      const nav = getNavigationState(row.index, row.total);
+
+      if (e.key === "Enter") {
+        const ready =
+          nav.canGoNext &&
+          nav.nextIndex !== null &&
+          selectedLabel !== null &&
+          gender !== null;
+        if (ready) {
+          e.preventDefault();
+          void commitAndGoNext();
+        }
+        return;
+      }
+
+      const g = GENDER_KEY_MAP[e.key];
+      if (g) {
+        e.preventDefault();
+        setAnnotateNotice(null);
+        setGender(g);
+        return;
+      }
+
       const label = CLASSIFY_KEY_MAP[e.key];
-      if (label) { e.preventDefault(); void handleAnnotate(label); }
+      if (label && (VALID_TURN_LABELS as readonly string[]).includes(label)) {
+        e.preventDefault();
+        setAnnotateNotice(null);
+        setSelectedLabel(label as TurnLabel);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [submitting, loading, row, handleAnnotate]);
+  }, [submitting, loading, row, rowFetching, gender, selectedLabel, commitAndGoNext, loadRow]);
 
   const visibleProgress = row
     ? getVisibleProgress({
@@ -120,6 +169,14 @@ export default function AnnotatePage() {
   const navigation = row
     ? getNavigationState(row.index, row.total)
     : { canGoPrev: false, canGoNext: false, prevIndex: null, nextIndex: null };
+
+  const navBusy = submitting || rowFetching;
+  const canCommitNext =
+    row !== null &&
+    navigation.canGoNext &&
+    navigation.nextIndex !== null &&
+    selectedLabel !== null &&
+    gender !== null;
 
   return (
     <>
@@ -139,7 +196,7 @@ export default function AnnotatePage() {
             <p className="workspace-status">All files have been annotated.</p>
           </div>
         ) : (
-          <div className="workspace-layout">
+          <div className={`workspace-layout${rowFetching ? " workspace-layout--busy" : ""}`}>
 
             {/* Top card — title only */}
             <div className="workspace-card workspace-card--top">
@@ -180,10 +237,19 @@ export default function AnnotatePage() {
               <div className="workspace-card">
                 <p className="panel-label">Turn Status</p>
                 <ClassifyActionGrid
-                  onPick={(label) => void handleAnnotate(label)}
-                  disabled={submitting}
-                  selected={row.previous_annotation}
+                  onPick={(label) => {
+                    setAnnotateNotice(null);
+                    setSelectedLabel(label as TurnLabel);
+                  }}
+                  disabled={navBusy}
+                  selected={selectedLabel}
                 />
+
+                {annotateNotice && (
+                  <p className="annotate-inline-notice" role="alert">
+                    {annotateNotice}
+                  </p>
+                )}
 
                 {/* Divider */}
                 <div className="options-divider" />
@@ -195,8 +261,13 @@ export default function AnnotatePage() {
                     {GENDERS.map(({ value: gv, label }) => (
                       <button
                         key={gv}
+                        type="button"
                         className={`gender-btn ${gender === gv ? "gender-btn--active" : ""}`}
-                        onClick={() => setGender(gv)}
+                        disabled={navBusy}
+                        onClick={() => {
+                          setGender(gv);
+                          setAnnotateNotice(null);
+                        }}
                       >
                         {label}
                       </button>
@@ -207,21 +278,36 @@ export default function AnnotatePage() {
                 {/* Divider */}
                 <div className="options-divider" />
 
-                <div className="nav-btn-row">
+                <div className="nav-btn-row nav-btn-row--three">
                   <button
                     type="button"
                     className="prev-btn prev-btn--compact"
                     onClick={() => navigation.prevIndex !== null && void loadRow(navigation.prevIndex)}
-                    disabled={!navigation.canGoPrev || loading || submitting}
+                    disabled={!navigation.canGoPrev || loading || navBusy}
                   >
                     Previous
                   </button>
 
                   <button
                     type="button"
-                    className="next-btn"
+                    className="skip-btn"
                     onClick={() => navigation.nextIndex !== null && void loadRow(navigation.nextIndex)}
-                    disabled={!navigation.canGoNext || loading || submitting}
+                    disabled={!navigation.canGoNext || loading || navBusy}
+                    title="Go to next file without requiring annotation"
+                  >
+                    Skip
+                  </button>
+
+                  <button
+                    type="button"
+                    className="next-btn"
+                    onClick={() => void commitAndGoNext()}
+                    disabled={!canCommitNext || loading || navBusy}
+                    title={
+                      !selectedLabel || gender === null
+                        ? "Choose turn status and gender, then save and go to the next file"
+                        : undefined
+                    }
                   >
                     Next
                   </button>

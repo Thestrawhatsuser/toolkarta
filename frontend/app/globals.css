@@ -856,6 +856,19 @@ a      { color: inherit; text-decoration: none; }
 .classify-btn--amber { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber-text); }
 .classify-btn--muted { background: var(--muted-bg); border-color: var(--muted-border); color: var(--muted-text); }
 
+/* Inline validation / save message on annotate (stays on same screen) */
+.annotate-inline-notice {
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  background: rgba(251, 191, 36, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  border-radius: var(--radius-md);
+  line-height: 1.4;
+}
+
 /* ═══ Options card — divider / gender / navigation ═══════════════ */
 .options-divider {
   height: 1px;
@@ -907,11 +920,21 @@ a      { color: inherit; text-decoration: none; }
   color: #fff;
 }
 
+.workspace-layout--busy {
+  pointer-events: none;
+  opacity: 0.88;
+  transition: opacity 0.12s ease;
+}
+
 .nav-btn-row {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 12px;
   align-items: stretch;
+}
+
+.nav-btn-row--three {
+  grid-template-columns: auto auto 1fr;
 }
 
 .prev-btn {
@@ -980,6 +1003,34 @@ a      { color: inherit; text-decoration: none; }
   opacity: 0.38;
   cursor: not-allowed;
   box-shadow: none;
+}
+
+.skip-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: all var(--transition);
+  white-space: nowrap;
+}
+
+.skip-btn:hover:not(:disabled) {
+  border-style: solid;
+  border-color: var(--text-muted);
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.skip-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 /* ═══ Floating toast ════════════════════════════════════════════ */
