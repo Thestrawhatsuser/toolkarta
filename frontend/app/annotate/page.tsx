@@ -6,16 +6,11 @@ import Header from "@/components/Header";
 import AudioPlayer from "@/components/AudioPlayer";
 import ClassifyActionGrid, { CLASSIFY_KEY_MAP } from "@/components/ClassifyActionGrid";
 import MetadataPills from "@/components/MetadataPills";
+import { GENDERS, type Gender, getInitialGender } from "./gender";
+import { getNavigationState } from "./navigation";
+import { getVisibleProgress } from "./progress";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-
-const GENDERS = [
-  { value: "Male",      label: "Male" },
-  { value: "Female",    label: "Female" },
-  { value: "Ambiguous", label: "Ambiguous" },
-] as const;
-
-type Gender = typeof GENDERS[number]["value"];
 
 interface RowData {
   done: boolean;
@@ -35,7 +30,7 @@ export default function AnnotatePage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError]       = useState<string | null>(null);
   const [toast, setToast]       = useState<string | null>(null);
-  const [gender, setGender]     = useState<Gender>("Male");
+  const [gender, setGender]     = useState<Gender | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -58,13 +53,7 @@ export default function AnnotatePage() {
       }
       const data: RowData = await res.json();
       setRow(data);
-      // Pre-fill gender from previous annotation if available
-      const pg = data.previous_gender;
-      if (pg && GENDERS.some(g => g.value === pg)) {
-        setGender(pg as Gender);
-      } else {
-        setGender("Male");
-      }
+      setGender(getInitialGender(data.previous_gender));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to load");
     } finally {
@@ -77,6 +66,10 @@ export default function AnnotatePage() {
   const handleAnnotate = useCallback(
     async (label: string) => {
       if (!row || row.index === null || submitting) return;
+      if (!gender) {
+        setError("Select a gender before saving.");
+        return;
+      }
       setSubmitting(true);
       try {
         const token = await getToken();
@@ -117,8 +110,16 @@ export default function AnnotatePage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [submitting, loading, row, handleAnnotate]);
 
-  const progress = row && row.total > 0 ? Math.round((row.annotated / row.total) * 100) : 0;
-  const canGoPrev = !!row && row.index !== null && row.index > 0;
+  const visibleProgress = row
+    ? getVisibleProgress({
+        index: row.index,
+        total: row.total,
+        annotated: row.annotated,
+      })
+    : { current: 0, total: 0, percent: 0 };
+  const navigation = row
+    ? getNavigationState(row.index, row.total)
+    : { canGoPrev: false, canGoNext: false, prevIndex: null, nextIndex: null };
 
   return (
     <>
@@ -140,40 +141,44 @@ export default function AnnotatePage() {
         ) : (
           <div className="workspace-layout">
 
-            {/* Top card — title + progress */}
+            {/* Top card — title only */}
             <div className="workspace-card workspace-card--top">
-              <div className="workspace-header">
-                <h1 className="workspace-title">Classify training data</h1>
-                <p className="workspace-subtitle">
-                  <strong>{row.annotated.toLocaleString()}</strong>
-                  {" of "}
-                  <strong>{row.total.toLocaleString()}</strong>
-                  {" files"}
-                </p>
-              </div>
-              <div className="progress-bar-track">
-                <div className="progress-bar-fill" style={{ width: `${progress}%` }} />
-              </div>
+              <h1 className="workspace-title">Classify training data</h1>
             </div>
 
             {/* Two cards side by side */}
             <div className="workspace-row">
 
               {/* Audio & Info card */}
-              <div className="workspace-card">
+              <div className="workspace-card audio-card">
                 <p className="panel-label">Audio &amp; Info</p>
-                {row.meta && Object.keys(row.meta).length > 0 && (
-                  <MetadataPills meta={row.meta} />
-                )}
-                {row.audio_b64
-                  ? <AudioPlayer audioB64={row.audio_b64} />
-                  : <p className="workspace-status" style={{ padding: "32px 0" }}>No audio available.</p>
-                }
+                <div className="audio-card-body">
+                  <div className="audio-card-progress">
+                    <p className="workspace-subtitle">
+                      <strong>{visibleProgress.current.toLocaleString()}</strong>
+                      {" of "}
+                      <strong>{visibleProgress.total.toLocaleString()}</strong>
+                      {" files"}
+                    </p>
+                    <div className="progress-bar-track">
+                      <div className="progress-bar-fill" style={{ width: `${visibleProgress.percent}%` }} />
+                    </div>
+                  </div>
+                  {row.meta && Object.keys(row.meta).length > 0 && (
+                    <MetadataPills meta={row.meta} />
+                  )}
+                  <div className="audio-card-player">
+                    {row.audio_b64
+                      ? <AudioPlayer audioB64={row.audio_b64} />
+                      : <p className="workspace-status" style={{ padding: "32px 0" }}>No audio available.</p>
+                    }
+                  </div>
+                </div>
               </div>
 
               {/* Options card */}
               <div className="workspace-card">
-                <p className="panel-label">Options</p>
+                <p className="panel-label">Turn Status</p>
                 <ClassifyActionGrid
                   onPick={(label) => void handleAnnotate(label)}
                   disabled={submitting}
@@ -202,18 +207,25 @@ export default function AnnotatePage() {
                 {/* Divider */}
                 <div className="options-divider" />
 
-                {/* Previous button */}
-                <button
-                  className="prev-btn"
-                  onClick={() => void loadRow((row.index as number) - 1)}
-                  disabled={!canGoPrev || loading || submitting}
-                >
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                    <path d="M19 12H5" />
-                    <path d="M12 19l-7-7 7-7" />
-                  </svg>
-                  Previous file
-                </button>
+                <div className="nav-btn-row">
+                  <button
+                    type="button"
+                    className="prev-btn prev-btn--compact"
+                    onClick={() => navigation.prevIndex !== null && void loadRow(navigation.prevIndex)}
+                    disabled={!navigation.canGoPrev || loading || submitting}
+                  >
+                    Previous
+                  </button>
+
+                  <button
+                    type="button"
+                    className="next-btn"
+                    onClick={() => navigation.nextIndex !== null && void loadRow(navigation.nextIndex)}
+                    disabled={!navigation.canGoNext || loading || submitting}
+                  >
+                    Next
+                  </button>
+                </div>
               </div>
 
             </div>
